@@ -197,6 +197,12 @@ class OrderSearchIntegrationTest {
         mockMvc.perform(get("/api/v1/temples/{templeId}/orders", templeId).param("cursor", "invalid!!!"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_INPUT"));
+
+        mockMvc.perform(get("/api/v1/temples/{templeId}/orders", templeId)
+                        .param("page", "2")
+                        .param("cursor", "MTcwMDAwMDAwMDowOjE"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_INPUT"));
     }
 
     private long createTemple(String code, String name) throws Exception {

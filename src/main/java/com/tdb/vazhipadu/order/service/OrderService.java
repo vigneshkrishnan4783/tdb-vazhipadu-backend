@@ -164,6 +164,9 @@ public class OrderService {
                 : null;
 
         if (cursorToken != null && !cursorToken.isBlank()) {
+            if (page > 0) {
+                throw new IllegalArgumentException("Cannot combine non-zero 'page' with 'cursor'; use either offset or keyset pagination");
+            }
             OrderCursor cursor = OrderCursor.decode(cursorToken);
             Specification<VazhipaduOrder> spec = OrderSpecifications.matching(
                     templeId, offeringDate, status, normalizedPhone, cursor
