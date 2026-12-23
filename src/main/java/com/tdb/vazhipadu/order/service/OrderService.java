@@ -2,9 +2,12 @@ package com.tdb.vazhipadu.order.service;
 
 import com.tdb.vazhipadu.common.api.PagedResponse;
 import com.tdb.vazhipadu.common.exception.BusinessRuleViolationException;
+import com.tdb.vazhipadu.common.exception.ConflictException;
 import com.tdb.vazhipadu.common.exception.ResourceNotFoundException;
 import com.tdb.vazhipadu.config.ClockConfig;
 import com.tdb.vazhipadu.offering.domain.Offering;
+import com.tdb.vazhipadu.offering.domain.OfferingDailyQuota;
+import com.tdb.vazhipadu.offering.repository.OfferingDailyQuotaRepository;
 import com.tdb.vazhipadu.offering.repository.OfferingRepository;
 import com.tdb.vazhipadu.order.api.dto.CreateOrderRequest;
 import com.tdb.vazhipadu.order.api.dto.OrderItemRequest;
@@ -24,6 +27,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +56,7 @@ public class OrderService {
     private final OrderRepository orderRepository;
     private final OrderItemRepository orderItemRepository;
     private final OfferingRepository offeringRepository;
+    private final OfferingDailyQuotaRepository quotaRepository;
     private final TempleService templeService;
     private final Clock clock;
 
@@ -59,12 +64,14 @@ public class OrderService {
             OrderRepository orderRepository,
             OrderItemRepository orderItemRepository,
             OfferingRepository offeringRepository,
+            OfferingDailyQuotaRepository quotaRepository,
             TempleService templeService,
             Clock clock
     ) {
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
         this.offeringRepository = offeringRepository;
+        this.quotaRepository = quotaRepository;
         this.templeService = templeService;
         this.clock = clock;
     }
@@ -94,22 +101,20 @@ public class OrderService {
             }
         }
 
+        // Acquire PESSIMISTIC_WRITE locks on Offerings in ascending ID order to prevent both
+        // phantom-read races on initial daily quota creation and deadlocks across multi-item orders.
         List<Long> sortedOfferingIds = uniqueOfferingIds.stream().sorted().toList();
         Map<Long, Offering> offeringsById = offeringRepository
-                .findAllByTempleIdAndIdInOrderByIdAsc(templeId, sortedOfferingIds)
+                .findAllByTempleIdAndIdInOrderByIdAscForUpdate(templeId, sortedOfferingIds)
                 .stream()
                 .collect(Collectors.toMap(Offering::getId, Function.identity()));
 
-        VazhipaduOrder order = new VazhipaduOrder(
-                temple,
-                request.devoteeName(),
-                normalizedPhone,
-                birthStar,
-                request.offeringDate(),
-                Instant.now(clock).truncatedTo(ChronoUnit.MICROS)
-        );
+        // Enforce daily limits in deterministic offering ID order under the acquired row locks.
+        List<OrderItemRequest> sortedItems = request.items().stream()
+                .sorted(Comparator.comparing(OrderItemRequest::offeringId))
+                .toList();
 
-        for (OrderItemRequest itemRequest : request.items()) {
+        for (OrderItemRequest itemRequest : sortedItems) {
             Offering offering = offeringsById.get(itemRequest.offeringId());
             if (offering == null) {
                 throw new ResourceNotFoundException(
@@ -123,11 +128,44 @@ public class OrderService {
                         "Offering '" + offering.getName() + "' (id=" + offering.getId() + ") is currently inactive"
                 );
             }
+            reserveDailyQuota(offering, request.offeringDate(), itemRequest.quantity());
+        }
+
+        VazhipaduOrder order = new VazhipaduOrder(
+                temple,
+                request.devoteeName(),
+                normalizedPhone,
+                birthStar,
+                request.offeringDate(),
+                Instant.now(clock).truncatedTo(ChronoUnit.MICROS)
+        );
+
+        for (OrderItemRequest itemRequest : request.items()) {
+            Offering offering = offeringsById.get(itemRequest.offeringId());
             order.addItem(new OrderItem(offering, itemRequest.quantity()));
         }
 
         VazhipaduOrder saved = orderRepository.save(order);
         return OrderResponse.from(saved);
+    }
+
+    private void reserveDailyQuota(Offering offering, LocalDate offeringDate, int requestedQuantity) {
+        OfferingDailyQuota quota = quotaRepository
+                .findByOfferingIdAndOfferingDate(offering.getId(), offeringDate)
+                .orElseGet(() -> new OfferingDailyQuota(offering, offeringDate));
+
+        Integer dailyLimit = offering.getDailyLimit();
+        if (dailyLimit != null && quota.getBookedQuantity() + requestedQuantity > dailyLimit) {
+            int remaining = Math.max(0, dailyLimit - quota.getBookedQuantity());
+            throw new ConflictException(
+                    "DAILY_LIMIT_EXCEEDED",
+                    "Offering '" + offering.getName() + "' has reached its daily limit of " + dailyLimit
+                            + " for " + offeringDate + " (requested: " + requestedQuantity + ", remaining: " + remaining + ")"
+            );
+        }
+
+        quota.reserve(requestedQuantity);
+        quotaRepository.save(quota);
     }
 
     @Transactional(readOnly = true)

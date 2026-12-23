@@ -45,7 +45,14 @@ public class OfferingService {
         }
 
         Money price = Money.ofRupees(request.price());
-        Offering offering = new Offering(temple, request.name(), price, request.resolvedActive(), Instant.now(clock));
+        Offering offering = new Offering(
+                temple,
+                request.name(),
+                price,
+                request.resolvedActive(),
+                request.dailyLimit(),
+                Instant.now(clock)
+        );
         return OfferingResponse.from(offeringRepository.save(offering));
     }
 
@@ -72,7 +79,7 @@ public class OfferingService {
     @Transactional
     public OfferingResponse updateOffering(Long templeId, Long offeringId, UpdateOfferingRequest request) {
         templeService.requireTemple(templeId);
-        Offering offering = offeringRepository.findByIdAndTempleId(offeringId, templeId)
+        Offering offering = offeringRepository.findByIdAndTempleIdForUpdate(offeringId, templeId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "OFFERING_NOT_FOUND",
                         "Offering " + offeringId + " not found for temple " + templeId
@@ -92,7 +99,8 @@ public class OfferingService {
         }
 
         Money updatedPrice = request.price() != null ? Money.ofRupees(request.price()) : null;
-        offering.updateDetails(request.name(), updatedPrice, request.active(), Instant.now(clock));
+        boolean clearLimit = Boolean.TRUE.equals(request.clearDailyLimit());
+        offering.updateDetails(request.name(), updatedPrice, request.active(), request.dailyLimit(), clearLimit, Instant.now(clock));
         return OfferingResponse.from(offeringRepository.save(offering));
     }
 }
