@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -33,7 +34,7 @@ public class DailyCollectionService {
         this.orderItemRepository = orderItemRepository;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public DailyCollectionReportResponse getDailyCollection(Long templeId, LocalDate istDate) {
         Temple temple = templeService.requireTemple(templeId);
 
