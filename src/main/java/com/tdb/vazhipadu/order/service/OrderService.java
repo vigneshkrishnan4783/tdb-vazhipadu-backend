@@ -9,6 +9,7 @@ import com.tdb.vazhipadu.offering.domain.Offering;
 import com.tdb.vazhipadu.offering.domain.OfferingDailyQuota;
 import com.tdb.vazhipadu.offering.repository.OfferingDailyQuotaRepository;
 import com.tdb.vazhipadu.offering.repository.OfferingRepository;
+import com.tdb.vazhipadu.order.api.dto.CancelOrderRequest;
 import com.tdb.vazhipadu.order.api.dto.CreateOrderRequest;
 import com.tdb.vazhipadu.order.api.dto.OrderItemRequest;
 import com.tdb.vazhipadu.order.api.dto.OrderItemResponse;
@@ -166,6 +167,51 @@ public class OrderService {
 
         quota.reserve(requestedQuantity);
         quotaRepository.save(quota);
+    }
+
+    @Transactional
+    public OrderResponse cancelOrder(Long orderId, CancelOrderRequest request) {
+        // Lock the order row first so concurrent cancellation requests cannot double-release quotas.
+        VazhipaduOrder order = orderRepository.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "ORDER_NOT_FOUND",
+                        "Order not found with id: " + orderId
+                ));
+
+        if (order.getStatus() == OrderStatus.CANCELLED) {
+            throw new ConflictException(
+                    "ORDER_ALREADY_CANCELLED",
+                    "Order " + orderId + " is already cancelled"
+            );
+        }
+
+        List<OrderItem> items = orderItemRepository.findAllByOrderIdInOrderByIdAsc(List.of(orderId));
+        List<Long> sortedOfferingIds = items.stream()
+                .map(OrderItem::getOfferingId)
+                .distinct()
+                .sorted()
+                .toList();
+
+        // Acquire Offering row locks in ascending ID order (matching createOrder) to stay deadlock-free.
+        if (!sortedOfferingIds.isEmpty()) {
+            offeringRepository.findAllByTempleIdAndIdInOrderByIdAscForUpdate(order.getTempleId(), sortedOfferingIds);
+            List<OrderItem> sortedItems = items.stream()
+                    .sorted(Comparator.comparing(OrderItem::getOfferingId))
+                    .toList();
+            for (OrderItem item : sortedItems) {
+                quotaRepository.findByOfferingIdAndOfferingDate(item.getOfferingId(), order.getOfferingDate())
+                        .ifPresent(quota -> {
+                            quota.release(item.getQuantity());
+                            quotaRepository.save(quota);
+                        });
+            }
+        }
+
+        String reason = request != null ? request.reason() : null;
+        order.cancel(Instant.now(clock).truncatedTo(ChronoUnit.MICROS), reason);
+        VazhipaduOrder saved = orderRepository.save(order);
+        List<OrderItemResponse> itemResponses = items.stream().map(OrderItemResponse::from).toList();
+        return OrderResponse.from(saved, itemResponses);
     }
 
     @Transactional(readOnly = true)

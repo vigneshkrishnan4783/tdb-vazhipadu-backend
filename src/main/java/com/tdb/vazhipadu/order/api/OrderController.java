@@ -1,6 +1,7 @@
 package com.tdb.vazhipadu.order.api;
 
 import com.tdb.vazhipadu.common.api.PagedResponse;
+import com.tdb.vazhipadu.order.api.dto.CancelOrderRequest;
 import com.tdb.vazhipadu.order.api.dto.CreateOrderRequest;
 import com.tdb.vazhipadu.order.api.dto.OrderResponse;
 import com.tdb.vazhipadu.order.domain.OrderStatus;
@@ -51,5 +52,13 @@ public class OrderController {
     @GetMapping("/api/v1/orders/{orderId}")
     public OrderResponse getOrder(@PathVariable Long orderId) {
         return orderService.getOrder(orderId);
+    }
+
+    @PostMapping("/api/v1/orders/{orderId}/cancel")
+    public OrderResponse cancelOrder(
+            @PathVariable Long orderId,
+            @Valid @RequestBody(required = false) CancelOrderRequest request
+    ) {
+        return orderService.cancelOrder(orderId, request);
     }
 }

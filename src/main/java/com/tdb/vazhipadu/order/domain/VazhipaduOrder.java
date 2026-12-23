@@ -60,6 +60,12 @@ public class VazhipaduOrder {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Column(name = "cancelled_at")
+    private Instant cancelledAt;
+
+    @Column(name = "cancellation_reason", length = 250)
+    private String cancellationReason;
+
     @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("id ASC")
     private List<OrderItem> items = new ArrayList<>();
@@ -130,8 +136,22 @@ public class VazhipaduOrder {
         return Money.ofPaise(totalAmountPaise);
     }
 
+    public void cancel(Instant cancelledAt, String reason) {
+        this.status = OrderStatus.CANCELLED;
+        this.cancelledAt = cancelledAt;
+        this.cancellationReason = reason != null && !reason.isBlank() ? reason.trim() : null;
+    }
+
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    public Instant getCancelledAt() {
+        return cancelledAt;
+    }
+
+    public String getCancellationReason() {
+        return cancellationReason;
     }
 
     public List<OrderItem> getItems() {
