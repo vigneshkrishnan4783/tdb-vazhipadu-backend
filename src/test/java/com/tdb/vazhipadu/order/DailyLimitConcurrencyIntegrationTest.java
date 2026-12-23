@@ -267,6 +267,19 @@ class DailyLimitConcurrencyIntegrationTest {
 
         assertThat(placeOrder(offeringId, 5, serviceDate, "9876599997").getStatusCode())
                 .isEqualTo(HttpStatus.CREATED);
+
+        // Conflicting dailyLimit + clearDailyLimit=true rejected cleanly
+        ResponseEntity<Map> conflictingPatch = restTemplate.exchange(
+                "/api/v1/temples/{templeId}/offerings/{offeringId}",
+                HttpMethod.PATCH,
+                new HttpEntity<>(new UpdateOfferingRequest(null, null, null, 10, true)),
+                Map.class,
+                templeId,
+                offeringId
+        );
+        assertThat(conflictingPatch.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(conflictingPatch.getBody()).isNotNull();
+        assertThat(conflictingPatch.getBody().get("code")).isEqualTo("INVALID_INPUT");
     }
 
     private long createOffering(String name, BigDecimal price, Integer dailyLimit) {

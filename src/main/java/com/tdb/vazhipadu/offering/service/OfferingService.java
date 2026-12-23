@@ -100,6 +100,9 @@ public class OfferingService {
 
         Money updatedPrice = request.price() != null ? Money.ofRupees(request.price()) : null;
         boolean clearLimit = Boolean.TRUE.equals(request.clearDailyLimit());
+        if (clearLimit && request.dailyLimit() != null) {
+            throw new IllegalArgumentException("Cannot specify both 'dailyLimit' and 'clearDailyLimit=true'");
+        }
         offering.updateDetails(request.name(), updatedPrice, request.active(), request.dailyLimit(), clearLimit, Instant.now(clock));
         return OfferingResponse.from(offeringRepository.save(offering));
     }
