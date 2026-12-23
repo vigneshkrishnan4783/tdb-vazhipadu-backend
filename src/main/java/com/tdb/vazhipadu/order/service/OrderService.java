@@ -1,5 +1,6 @@
 package com.tdb.vazhipadu.order.service;
 
+import com.tdb.vazhipadu.common.api.PagedResponse;
 import com.tdb.vazhipadu.common.exception.BusinessRuleViolationException;
 import com.tdb.vazhipadu.common.exception.ResourceNotFoundException;
 import com.tdb.vazhipadu.config.ClockConfig;
@@ -7,41 +8,62 @@ import com.tdb.vazhipadu.offering.domain.Offering;
 import com.tdb.vazhipadu.offering.repository.OfferingRepository;
 import com.tdb.vazhipadu.order.api.dto.CreateOrderRequest;
 import com.tdb.vazhipadu.order.api.dto.OrderItemRequest;
+import com.tdb.vazhipadu.order.api.dto.OrderItemResponse;
 import com.tdb.vazhipadu.order.api.dto.OrderResponse;
 import com.tdb.vazhipadu.order.domain.Nakshatra;
 import com.tdb.vazhipadu.order.domain.OrderItem;
+import com.tdb.vazhipadu.order.domain.OrderStatus;
 import com.tdb.vazhipadu.order.domain.PhoneNumberNormalizer;
 import com.tdb.vazhipadu.order.domain.VazhipaduOrder;
+import com.tdb.vazhipadu.order.repository.OrderItemRepository;
 import com.tdb.vazhipadu.order.repository.OrderRepository;
+import com.tdb.vazhipadu.order.repository.OrderSpecifications;
 import com.tdb.vazhipadu.temple.domain.Temple;
 import com.tdb.vazhipadu.temple.service.TempleService;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class OrderService {
 
+    public static final int DEFAULT_PAGE_SIZE = 20;
+    public static final int MAX_PAGE_SIZE = 100;
+
+    private static final Sort STABLE_ORDER_SORT = Sort.by(
+            Sort.Order.desc("createdAt"),
+            Sort.Order.desc("id")
+    );
+
     private final OrderRepository orderRepository;
+    private final OrderItemRepository orderItemRepository;
     private final OfferingRepository offeringRepository;
     private final TempleService templeService;
     private final Clock clock;
 
     public OrderService(
             OrderRepository orderRepository,
+            OrderItemRepository orderItemRepository,
             OfferingRepository offeringRepository,
             TempleService templeService,
             Clock clock
     ) {
         this.orderRepository = orderRepository;
+        this.orderItemRepository = orderItemRepository;
         this.offeringRepository = offeringRepository;
         this.templeService = templeService;
         this.clock = clock;
@@ -84,7 +106,7 @@ public class OrderService {
                 normalizedPhone,
                 birthStar,
                 request.offeringDate(),
-                Instant.now(clock)
+                Instant.now(clock).truncatedTo(ChronoUnit.MICROS)
         );
 
         for (OrderItemRequest itemRequest : request.items()) {
@@ -116,5 +138,95 @@ public class OrderService {
                         "Order not found with id: " + orderId
                 ));
         return OrderResponse.from(order);
+    }
+
+    @Transactional(readOnly = true)
+    public PagedResponse<OrderResponse> searchOrders(
+            Long templeId,
+            LocalDate offeringDate,
+            OrderStatus status,
+            String rawPhone,
+            int page,
+            int size,
+            String cursorToken
+    ) {
+        templeService.requireTemple(templeId);
+
+        if (page < 0) {
+            throw new IllegalArgumentException("Page index must be 0 or greater");
+        }
+        if (size < 1 || size > MAX_PAGE_SIZE) {
+            throw new IllegalArgumentException("Page size must be between 1 and " + MAX_PAGE_SIZE);
+        }
+
+        String normalizedPhone = rawPhone != null && !rawPhone.isBlank()
+                ? PhoneNumberNormalizer.normalize(rawPhone)
+                : null;
+
+        if (cursorToken != null && !cursorToken.isBlank()) {
+            OrderCursor cursor = OrderCursor.decode(cursorToken);
+            Specification<VazhipaduOrder> spec = OrderSpecifications.matching(
+                    templeId, offeringDate, status, normalizedPhone, cursor
+            );
+            // Fetch size + 1 via fluent query without executing a separate COUNT(*) query.
+            List<VazhipaduOrder> fetched = orderRepository.findBy(
+                    spec,
+                    q -> q.sortBy(STABLE_ORDER_SORT).limit(size + 1).all()
+            );
+            boolean hasNext = fetched.size() > size;
+            List<VazhipaduOrder> pageRows = hasNext ? fetched.subList(0, size) : fetched;
+            List<OrderResponse> responses = hydrateOrdersWithItems(pageRows);
+            String nextCursor = hasNext && !pageRows.isEmpty()
+                    ? new OrderCursor(
+                            pageRows.get(pageRows.size() - 1).getCreatedAt(),
+                            pageRows.get(pageRows.size() - 1).getId()
+                    ).encode()
+                    : null;
+            return PagedResponse.ofCursor(responses, size, hasNext, nextCursor);
+        }
+
+        Specification<VazhipaduOrder> spec = OrderSpecifications.matching(
+                templeId, offeringDate, status, normalizedPhone, null
+        );
+        Pageable pageable = PageRequest.of(page, size, STABLE_ORDER_SORT);
+        Page<VazhipaduOrder> resultPage = orderRepository.findAll(spec, pageable);
+        List<VazhipaduOrder> pageRows = resultPage.getContent();
+        List<OrderResponse> responses = hydrateOrdersWithItems(pageRows);
+
+        String nextCursor = resultPage.hasNext() && !pageRows.isEmpty()
+                ? new OrderCursor(
+                        pageRows.get(pageRows.size() - 1).getCreatedAt(),
+                        pageRows.get(pageRows.size() - 1).getId()
+                ).encode()
+                : null;
+
+        return PagedResponse.ofOffset(
+                responses,
+                resultPage.getNumber(),
+                resultPage.getSize(),
+                resultPage.getTotalElements(),
+                resultPage.getTotalPages(),
+                resultPage.hasNext(),
+                resultPage.hasPrevious(),
+                nextCursor
+        );
+    }
+
+    private List<OrderResponse> hydrateOrdersWithItems(List<VazhipaduOrder> orders) {
+        if (orders.isEmpty()) {
+            return List.of();
+        }
+        List<Long> orderIds = orders.stream().map(VazhipaduOrder::getId).toList();
+        Map<Long, List<OrderItemResponse>> itemsByOrderId = orderItemRepository
+                .findAllByOrderIdInOrderByIdAsc(orderIds)
+                .stream()
+                .collect(Collectors.groupingBy(
+                        OrderItem::getOrderId,
+                        Collectors.mapping(OrderItemResponse::from, Collectors.toList())
+                ));
+
+        return orders.stream()
+                .map(order -> OrderResponse.from(order, itemsByOrderId.getOrDefault(order.getId(), List.of())))
+                .toList();
     }
 }
