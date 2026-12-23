@@ -12,6 +12,7 @@ public record OfferingResponse(
         long pricePaise,
         String currency,
         boolean active,
+        Integer dailyLimit,
         Instant createdAt,
         Instant updatedAt
 ) {
@@ -25,6 +26,7 @@ public record OfferingResponse(
                 offering.getPricePaise(),
                 "INR",
                 offering.isActive(),
+                offering.getDailyLimit(),
                 offering.getCreatedAt(),
                 offering.getUpdatedAt()
         );

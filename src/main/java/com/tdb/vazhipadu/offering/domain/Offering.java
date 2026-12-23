@@ -41,6 +41,9 @@ public class Offering {
     @Column(nullable = false)
     private boolean active;
 
+    @Column(name = "daily_limit")
+    private Integer dailyLimit;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -50,11 +53,12 @@ public class Offering {
     protected Offering() {
     }
 
-    public Offering(Temple temple, String name, Money price, boolean active, Instant now) {
+    public Offering(Temple temple, String name, Money price, boolean active, Integer dailyLimit, Instant now) {
         this.temple = temple;
         this.templeId = temple.getId();
         setName(name);
         setPrice(price);
+        setDailyLimit(dailyLimit);
         this.active = active;
         this.createdAt = now;
         this.updatedAt = now;
@@ -64,7 +68,14 @@ public class Offering {
         return rawName.trim().toLowerCase(Locale.ROOT);
     }
 
-    public void updateDetails(String newName, Money newPrice, Boolean newActive, Instant now) {
+    public void updateDetails(
+            String newName,
+            Money newPrice,
+            Boolean newActive,
+            Integer newDailyLimit,
+            boolean clearDailyLimit,
+            Instant now
+    ) {
         if (newName != null) {
             setName(newName);
         }
@@ -73,6 +84,11 @@ public class Offering {
         }
         if (newActive != null) {
             this.active = newActive;
+        }
+        if (clearDailyLimit) {
+            this.dailyLimit = null;
+        } else if (newDailyLimit != null) {
+            setDailyLimit(newDailyLimit);
         }
         this.updatedAt = now;
     }
@@ -91,6 +107,13 @@ public class Offering {
             throw new IllegalArgumentException("Offering price must be greater than zero");
         }
         this.pricePaise = price.paise();
+    }
+
+    private void setDailyLimit(Integer dailyLimit) {
+        if (dailyLimit != null && dailyLimit <= 0) {
+            throw new IllegalArgumentException("Daily limit must be a positive integer");
+        }
+        this.dailyLimit = dailyLimit;
     }
 
     public Long getId() {
@@ -123,6 +146,10 @@ public class Offering {
 
     public boolean isActive() {
         return active;
+    }
+
+    public Integer getDailyLimit() {
+        return dailyLimit;
     }
 
     public Instant getCreatedAt() {
